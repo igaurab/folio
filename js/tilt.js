@@ -11,6 +11,7 @@ const MOST_LID = 24 * DEG; // … with a lid, which only leans it one way
 const GAIN = 0.7; // how much of the phone's own tilt it takes on
 const SOFT = 0.08; // s: the sensors' tremble is smoothed over this
 const SOFT_LID = 0.16; // (the lid's angle comes in whole degrees)
+const KEEN = 3.5; // at the ends of its sensitivity the book follows the lid this many times more, and sooner, or less
 const STIR = 0.0008; // rad: less than this is no movement
 const DAMP = 0.03; // keeps the lean calm where "up" hardly tells it
 const WAIT = 1500; // ms: no word from the sensors by then: there are none
@@ -28,9 +29,11 @@ export class Tilt {
     } catch (err) {
       console.warn('tilt: what was set is lost', err);
     }
-    const { on = false, level = null } = kept || {};
+    const { on = false, level = null, inverted = false, keen = 0.5 } = kept || {};
     this.changed = changed;
     this.on = false;
+    this.inverted = inverted; // it leans the other way (an option for the lid)
+    this.keen = keen; // how readily it follows the lid, 0 … 1 (another)
     this.level = level ? new THREE.Vector3(...level) : null;
     this.up = null; // (null: nothing heard yet)
     this.now = new THREE.Vector3();
@@ -109,10 +112,29 @@ export class Tilt {
 
   save() {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ on: this.on, level: this.level && this.level.toArray() }));
+      localStorage.setItem(KEY, JSON.stringify({ on: this.on, level: this.level && this.level.toArray(), inverted: this.inverted, keen: this.keen }));
     } catch (err) {
       console.warn('tilt: set for this visit only', err);
     }
+  }
+
+  /** Lean the other way, or as the room would have it. */
+  invert(on) {
+    this.inverted = on;
+    this.save();
+    this.changed();
+  }
+
+  /** How readily it follows the lid: 0 a little and slowly … 1 a lot and at once. done: the slider has been let go. */
+  setKeen(keen, done) {
+    this.keen = keen;
+    if (done) this.save();
+    this.changed();
+  }
+
+  /** That as a factor: 1 in the middle. */
+  get follows() {
+    return this.hinge ? KEEN ** (2 * this.keen - 1) : 1;
   }
 
   /** The way it is held now is level. Returns false if that isn't known. */
@@ -159,7 +181,7 @@ export class Tilt {
   ease(t, was) {
     this.easing = 0;
     if (!this.up) return;
-    this.up.lerp(this.now, 1 - Math.exp(-Math.min(0.1, (t - was) / 1000) / SOFT_LID)).normalize();
+    this.up.lerp(this.now, 1 - Math.exp(-Math.min(0.1, (t - was) / 1000) * this.follows / SOFT_LID)).normalize();
     if (this.up.angleTo(this.now) > STIR) this.easing = requestAnimationFrame((next) => this.ease(next, t));
     else this.up.copy(this.now);
     this.changed();
@@ -184,7 +206,7 @@ export class Tilt {
     _axis.set((px * yy - py * xy) / det, (py * xx - px * xy) / det, 0);
     const a = _axis.length();
     const most = this.hinge ? MOST_LID : MOST;
-    _d.setFromAxisAngle(_axis.normalize(), most * Math.tanh((GAIN * a) / most) * k);
+    _d.setFromAxisAngle(_axis.normalize(), most * Math.tanh((GAIN * this.follows * a) / most) * (this.inverted ? -k : k));
     pose.pos.sub(pivot).applyQuaternion(_d).add(pivot);
     pose.quat.premultiply(_d);
   }

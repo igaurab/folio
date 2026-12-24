@@ -247,7 +247,9 @@ export class PanelUI {
          <div class="line"><span>Strong shine-through</span><button type="button" class="switch" id="st-through" role="switch" aria-checked="${app.strongThrough}" aria-label="The other side’s print shows through more strongly"></button></div></section>
          <section><div class="line"><span>Page sounds</span><button type="button" class="switch" id="st-sound" role="switch" aria-checked="${app.sound.on}" aria-label="Pages rustle as they turn"></button></div></section>
          <section${app.isTouch || app.tilt.hinge ? '' : ' hidden'}><div class="line"><span>${app.tilt.hinge ? 'Tilt with the lid' : 'Tilt with the phone'}</span><button type="button" class="switch" id="st-tilt" role="switch" aria-checked="${app.tilt.on}" aria-label="The open book tilts as you ${app.tilt.hinge ? 'move the lid' : 'tilt the phone'}"></button></div>
-         <div class="line" id="st-level-row"${app.tilt.on ? '' : ' hidden'}><span class="quiet">${app.tilt.hinge ? 'Open it as you read' : 'Hold it as you read'}</span><button type="button" class="btn" id="st-level">Set level</button></div></section>
+         <div class="line" id="st-level-row"${app.tilt.on ? '' : ' hidden'}><span class="quiet">${app.tilt.hinge ? 'Open it as you read' : 'Hold it as you read'}</span><button type="button" class="btn" id="st-level">Set level</button></div>
+         <div class="line" id="st-invert-row"${app.tilt.on && app.tilt.hinge ? '' : ' hidden'}><span>Invert the lid</span><button type="button" class="switch" id="st-invert" role="switch" aria-checked="${app.tilt.inverted}" aria-label="The book tilts the other way as you move the lid"></button></div>
+         <div id="st-keen-row"${app.tilt.on && app.tilt.hinge ? '' : ' hidden'}>${slider({ k: 'keen', min: 0, max: 1, step: 0.01, value: app.tilt.keen, name: 'Sensitivity to the lid', from: '<span>Sensitivity</span>', to: '<span></span>' }).replace('</span><span></span>', '<i style="left:50%"></i></span><span></span>')}</div></section>
          <section><h3>New books</h3><div class="kinds" id="st-bind" role="radiogroup" aria-label="Binding for new books">${this.kinds(defaultBinding(), '#6b2238')}</div></section>
          <section><div class="line"><span>Storage</span><span class="quiet" id="st-storage"></span></div><div class="meter"><i id="st-bar"></i></div><div class="line" style="margin-top:6px"><span>Backup</span><span style="display:flex"><button type="button" class="ib" id="st-save" aria-label="Save everything in one file" title="Save everything in one file"${app.metas.length ? '' : ' disabled'}>${ICON.keep}</button><button type="button" class="ib" id="st-back" aria-label="Bring a backup back" title="Bring a backup back">${ICON.bring}</button></span></div><p class="quiet" id="st-keep" hidden>Add Folio to the Home Screen to keep your books safe.</p></section>
        </div>
@@ -278,6 +280,20 @@ export class PanelUI {
       tilt.disabled = false;
       tilt.setAttribute('aria-checked', String(on));
       body.querySelector('#st-level-row').hidden = !on;
+      for (const id of ['#st-invert-row', '#st-keen-row']) body.querySelector(id).hidden = !on || !app.tilt.hinge;
+    });
+    const keen = body.querySelector('[data-k="keen"]');
+    const setKeen = (done) => {
+      if (Math.abs(keen.value - 0.5) < 0.025) keen.value = 0.5; // (the middle is easy to find again)
+      fill(keen);
+      app.tilt.setKeen(Number(keen.value), done);
+    };
+    keen.addEventListener('input', () => setKeen(false));
+    keen.addEventListener('change', () => setKeen(true));
+    const invert = body.querySelector('#st-invert');
+    invert.addEventListener('click', () => {
+      app.tilt.invert(!app.tilt.inverted);
+      invert.setAttribute('aria-checked', String(app.tilt.inverted));
     });
     body.querySelector('#st-level').addEventListener('click', () => app.levelTilt());
     body.querySelector('#st-save').addEventListener('click', () => app.backUp());

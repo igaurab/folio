@@ -552,6 +552,9 @@ body[data-night] .dot {
   color: inherit;
   width: 62px;
 }
+#st-keen-row .sl > span:first-child {
+  width: auto;
+}
 .sl > span:last-child {
   min-width: 48px;
   text-align: right;

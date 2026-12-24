@@ -39,16 +39,21 @@ for (let i = 0; i <= QN + 1; i++) {
 }
 const QS = QN / QMAX;
 
+const LIP = 0.21; // cm: how soon a leaf bends over out of the fold
+const FOLD = 64 * DEG; // how steeply the page you read stands in the fold, at least
+const lipAt = (s) => (1 + s / LIP) * Math.exp(-s / LIP);
+
 /**
  * One leaf's curve: from (x0, z0), leaving at angle a0 (from its own +x), bending over within about `len` to lie at
- * height z1 with slope 0. Its angle is a0·E + k·B − droop·D, and k is found so that the curve arrives at z1. Written
- * at STATIONS·W into X, Z, A from `o`.
+ * height z1 with slope 0. Its angle is a0·E + k·B − droop·D, and k is found so that the curve arrives at z1. On top of
+ * that it stands up by `lip` more right at the fold, gone within a few LIPs. Written at STATIONS·W into X, Z, A
+ * from `o`.
  */
 const NQ = 56;
 const _e = new Float32Array(NQ);
 const _b = new Float32Array(NQ);
 const _h = new Float32Array(NQ);
-function leafCurve(X, Z, A, o, W, x0, z0, a0, z1, len, droop) {
+function leafCurve(X, Z, A, o, W, x0, z0, a0, z1, len, droop, lip = 0) {
   const rise = z1 - z0;
   // steps close together near the gutter, where the bend is
   let s0 = 0;
@@ -58,7 +63,7 @@ function leafCurve(X, Z, A, o, W, x0, z0, a0, z1, len, droop) {
     const f = Math.min(QN, (((s0 + s1) / 2) / len) * QS);
     const j = Math.floor(f);
     const w = f - j;
-    _e[i] = a0 * (TE[j] + (TE[j + 1] - TE[j]) * w) - droop * (TD[j] + (TD[j + 1] - TD[j]) * w);
+    _e[i] = a0 * (TE[j] + (TE[j + 1] - TE[j]) * w) - droop * (TD[j] + (TD[j + 1] - TD[j]) * w) + lip * lipAt((s0 + s1) / 2);
     _b[i] = TB[j] + (TB[j + 1] - TB[j]) * w;
     _h[i] = s1 - s0;
     s0 = s1;
@@ -89,7 +94,7 @@ function leafCurve(X, Z, A, o, W, x0, z0, a0, z1, len, droop) {
     const f = Math.min(QN, (s / len) * QS);
     const j = Math.floor(f);
     const w = f - j;
-    const a = a0 * (TE[j] + (TE[j + 1] - TE[j]) * w) + k * (TB[j] + (TB[j + 1] - TB[j]) * w) - droop * (TD[j] + (TD[j + 1] - TD[j]) * w);
+    const a = a0 * (TE[j] + (TE[j + 1] - TE[j]) * w) + k * (TB[j] + (TB[j + 1] - TB[j]) * w) - droop * (TD[j] + (TD[j + 1] - TD[j]) * w) + lip * lipAt(s);
     return a > 1.5 ? 1.5 : a < -1.5 ? -1.5 : a;
   };
   let x = x0;
@@ -97,7 +102,7 @@ function leafCurve(X, Z, A, o, W, x0, z0, a0, z1, len, droop) {
   let s = 0;
   X[o] = x;
   Z[o] = z;
-  A[o] = a0;
+  A[o] = a0 + lip;
   for (let i = 1; i <= NARC; i++) {
     const s1 = STATIONS[i] * W;
     const ds = (s1 - s) / 3;
@@ -214,7 +219,9 @@ export class BlockShape {
         const rise = Math.abs(z1 - z0);
         const len = 0.24 + 0.3 * rise + 0.09 * v * top + 0.32 * Math.max(0, z0 - z1);
         const swell = 0.035 * v * Math.min(1, top / 1.2); // rad: the swell's far slope
-        leafCurve(S.X, S.Z, S.A, l * (NARC + 1), Wp, x0, z0, a0, z1, len, swell);
+        // however few leaves lie under it, a page rises out of the fold before it bends over; those below follow it less
+        const lip = Math.max(0, FOLD - aTop) * v * v;
+        leafCurve(S.X, S.Z, S.A, l * (NARC + 1), Wp, x0, z0, a0, z1, len, swell, lip);
       }
     }
   }

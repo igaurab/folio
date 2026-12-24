@@ -141,14 +141,21 @@ export function putMarks(bookId, page, strokes) {
   });
 }
 
-/** How many pages of each book carry marks: Map(bookId → count). Keys only, so it stays cheap. */
-export async function countMarks() {
+/** The pages of each book that carry marks: Map(bookId → [page, …]). Keys only, so it stays cheap. */
+export async function markedPages() {
   const keys = await tx(['marks'], 'readonly', (t) => reqP(t.objectStore('marks').getAllKeys()));
   const out = new Map();
   for (const k of keys) {
-    const id = String(k).split('|')[0];
-    out.set(id, (out.get(id) || 0) + 1);
+    const [id, page] = String(k).split('|');
+    if (!out.has(id)) out.set(id, []);
+    out.get(id).push(+page);
   }
+  for (const pages of out.values()) pages.sort((a, b) => a - b);
   return out;
+}
+
+/** How many they are: Map(bookId → count). */
+export async function countMarks() {
+  return new Map([...(await markedPages())].map(([id, pages]) => [id, pages.length]));
 }
 

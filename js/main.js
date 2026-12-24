@@ -24,6 +24,8 @@ import { chooseLook, hexToRgb, luminance } from './textures.js';
 import { PaperMaps } from './papermaps.js';
 import { fromType, reliefOf, resolvePaper, loadLibraryPaper, saveLibraryPaper, loadLivingWear, saveLivingWear, loadStrongThrough, saveStrongThrough } from './paper.js';
 import { clamp, lerp } from './anim.js';
+import { PaperSound } from './sound.js';
+import { Tilt } from './tilt.js';
 
 const DEG = Math.PI / 180;
 const FOV = 18;
@@ -101,6 +103,8 @@ class App {
     this.libraryPaper = loadLibraryPaper(); // the paper of every book that hasn't one of its own
     this.livingWear = loadLivingWear(); // books wear as you read them (an option in Settings)
     this.strongThrough = loadStrongThrough(); // the other side's print shows more than it would (another)
+    this.tilt = new Tilt(() => this.reader && this.reader.isOpen && this.invalidate()); // the open book leans with the phone (another)
+    this.sound = new PaperSound(); // the leaves are heard (another)
     this.handledCache = new WeakMap();
     this.theme = WALLS.some((w) => w.key === pref('theme', 'light')) ? pref('theme', 'light') : 'light';
     this.dirty = 3;
@@ -251,7 +255,9 @@ class App {
       if (['#e58a6a', '#9fd0c0'].includes(m.look.accent)) m.look.accent = '#d9ab5f';
     }
     if (retype.length) store.putBooks(retype).catch((e) => console.warn('retype', e));
-    this.marks = await store.countMarks().catch(() => new Map());
+    const noted = await store.markedPages().catch(() => null);
+    this.marks = new Map([...(noted || [])].map(([id, pages]) => [id, pages.length]));
+    if (noted) for (const m of this.metas) m.noted = noted.get(m.id) || []; // (they get flags: markers.js)
     const laid = [];
     for (const m of this.metas) if (await this.lay(m)) laid.push(m);
     if (laid.length) store.putBooks(laid).catch((e) => console.warn('lay', e));
@@ -539,6 +545,23 @@ class App {
     saveLivingWear(this.livingWear);
     if (this.reader.isOpen) this.reader.applyPaper();
     this.repaper();
+  }
+
+  /** The book tilts with the phone, or lies still. Resolves to whether it does now. */
+  async setTilt(on) {
+    if (!on) this.tilt.stop();
+    else {
+      const wrong = await this.tilt.start();
+      this.ui.toast(wrong || (this.tilt.hinge ? 'The book tilts with the lid now' : 'Tilt is on: tap the page twice to set level'), 3500);
+    }
+    return this.tilt.on;
+  }
+
+  /** The way the phone is held now is level. Returns false when the book doesn't tilt. */
+  levelTilt() {
+    if (!this.tilt.setLevel()) return false;
+    this.ui.toast('This is level now', 1500);
+    return true;
   }
 
   setStrongThrough(on) {
@@ -1192,6 +1215,7 @@ class App {
     window.addEventListener('pointercancel', (e) => this.onPointerUp(e));
     c.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     window.addEventListener('keydown', (e) => this.onKey(e));
+    for (const type of ['keyup', 'blur']) window.addEventListener(type, () => this.reader.keyUp());
     // is Ctrl (⌘) really held? a pinch on a touchpad only says so (see wheelZoom)
     for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => (this.ctrlDown = e.ctrlKey || e.metaKey), true);
     window.addEventListener('blur', () => (this.ctrlDown = false));

@@ -3,6 +3,8 @@
 // leaves the room. The manager (lighting.js) places them and hands them on (roomlight.js); lampshow.js draws the
 // candle and the lamps themselves, beams.js the windows' patterns.
 //
+// What a flame leaves in the shade (night, tint) has come back off the paper, the wood and the walls: it is warm too.
+//
 // Strengths are measured as the book sees them: 1 is a white page lying open by day. A lamp's `power` is what it gives
 // a page facing it from one centimetre away, so it falls off as real light does.
 
@@ -161,8 +163,10 @@ export class Light {
 // ------------------------------------------------------------------ flames
 /** A flame on a wick: it leans with the air, draws itself up, and shivers for a moment after a draught. */
 class Flame {
-  constructor(shelter) {
+  /** restless: how much it flickers by itself (a bare wick 1, one in a chimney 0). */
+  constructor(shelter, restless = 0) {
     this.shelter = shelter; // how much of a draught reaches it
+    this.restless = restless;
     this.lean = 0;
     this.v = 0;
     this.push = 0; // a draught, dying away
@@ -178,15 +182,20 @@ class Flame {
   step(dt, t, lively) {
     this.push *= Math.exp(-dt / 0.28);
     this.stir *= Math.exp(-dt / 0.9);
-    const air = lively * this.shelter * (0.1 * wander(t * 0.37) + 0.06 * wander(t * 1.1 + 40)) + this.push;
+    // It burns quietly for a while, then has a restless spell: it gutters and draws itself up again. Only the small
+    // tremble is quick; the deep dips come less than twice a second (large, fast flashes can harm those sensitive to them).
+    const spell = lively * this.restless * (0.4 + 0.6 * smoothstep(-0.15, 0.45, wander(t * 0.17 + 7)));
+    const dip = Math.max(0, wander(t * 1.7 + 130)) ** 1.5;
+    const flicker = spell * (0.07 * wander(t * 2.6 + 150) + 0.03 * wander(t * 7 + 170) - 0.42 * dip);
+    const air = lively * this.shelter * (0.1 * wander(t * 0.37) + 0.06 * wander(t * 1.1 + 40)) + spell * 0.16 * wander(t * 1.7 + 210) + this.push;
     for (let left = dt; left > 1e-6; left -= 1 / 120) {
       const h = Math.min(left, 1 / 120);
       this.v += ((air - this.lean) * 210 - this.v * 9) * h; // it swings back at about 2 Hz
       this.lean += this.v * h;
     }
     const shiver = this.stir * Math.sin(2 * Math.PI * 10.3 * t);
-    this.tall = 1 + lively * (0.05 * wander(t * 0.6 + 20) + 0.025 * wander(t * 1.9 + 60)) + 0.09 * shiver - 0.2 * Math.abs(this.lean);
-    this.glow = 1 + lively * (0.045 * wander(t * 0.6 + 20) + 0.02 * wander(t * 2.3 + 80)) + 0.07 * shiver - 0.22 * Math.min(1, Math.abs(this.lean));
+    this.tall = 1 + lively * (0.05 * wander(t * 0.6 + 20) + 0.025 * wander(t * 1.9 + 60)) + 0.6 * flicker + 0.09 * shiver - 0.2 * Math.abs(this.lean);
+    this.glow = Math.max(0.4, 1 + lively * (0.045 * wander(t * 0.6 + 20) + 0.02 * wander(t * 2.3 + 80)) + flicker + 0.07 * shiver - 0.22 * Math.min(1, Math.abs(this.lean)));
   }
   /** It moves by itself just now. */
   get busy() {
@@ -201,8 +210,8 @@ export const CANDLE = { full: 10.5, end: 1.6, socket: 2.3, wick: 1.0 };
 export class Candle extends Light {
   constructor(app) {
     super(app, 'candle');
-    Object.assign(this, { startTime: 1.2, endTime: 1.8, outTime: 4.6, foot: 5.6, size: 1.1, night: 0.1, tint: [1.0, 0.95, 1.03], usual: 1000, shelfK: 0.58 });
-    this.flame = new Flame(1);
+    Object.assign(this, { startTime: 1.2, endTime: 1.8, outTime: 4.6, foot: 5.6, size: 1.1, night: 0.1, tint: [1.2, 0.94, 0.72], usual: 1000, shelfK: 0.58 });
+    this.flame = new Flame(1, 1);
     this.tall = CANDLE.full; // cm of candle left
     this.fire = 0; // the flame's size, 0 … about 1
     this.smoke = -1; // seconds since it went out
@@ -233,6 +242,7 @@ export class Candle extends Light {
     this.tall = lerp(CANDLE.full, CANDLE.end, this.progress);
     this.level = this.fire;
     this.power = this.usual * Math.max(0, this.fire) * this.flame.glow * this.s.brightness;
+    kelvinColor((this.s.warmth ?? 1900) - 500 * Math.max(0, 1 - this.flame.glow), this.color); // (the lower it burns, the redder)
     this.fps = this.settling || this.flame.busy ? 30 : this.lively > 0.02 ? this.app.lightRate : 2;
   }
 }
@@ -241,7 +251,7 @@ export class Candle extends Light {
 export class OilLamp extends Light {
   constructor(app) {
     super(app, 'oil');
-    Object.assign(this, { startTime: 1.6, endTime: 2, outTime: 3.4, foot: 5.2, rise: 13, size: 1.4, night: 0.11, tint: [0.98, 0.95, 1.06], usual: 1300, shelfK: 0.6 });
+    Object.assign(this, { startTime: 1.6, endTime: 2, outTime: 3.4, foot: 5.2, rise: 13, size: 1.4, night: 0.11, tint: [1.17, 0.94, 0.75], usual: 1300, shelfK: 0.6 });
     this.flame = new Flame(0.22);
     this.fire = 0;
     this.smoke = -1;
@@ -295,7 +305,7 @@ export class DeskLamp extends Light {
 export class Fireside extends Light {
   constructor(app) {
     super(app, 'fire');
-    Object.assign(this, { startTime: 3.5, endTime: 7, outTime: 5, far: 58, size: 0.34, night: 0.095, tint: [1.0, 0.94, 1.04], shelfK: 0.9 });
+    Object.assign(this, { startTime: 3.5, endTime: 7, outTime: 5, far: 58, size: 0.34, night: 0.095, tint: [1.2, 0.93, 0.7], shelfK: 0.9 });
     this.from = { side: 0.8, up: -0.42, out: 0.44 }; // low, from below on the left
     this.shelf = { side: 0.8, up: 0.16, out: 0.62 };
     this.flare = 0;

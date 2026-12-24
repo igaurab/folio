@@ -359,6 +359,32 @@ export class BookText {
 }
 
 // ------------------------------------------------------------------ which page is called what
+/** The two lines at a page's head and the two at its foot (further in stand the numbers of chapters, lines and notes). */
+const edgeLines = (s) => {
+  const l = (s || '').split('\n').map((x) => x.trim()).filter(Boolean);
+  return l.filter((_, i) => i < 2 || i >= l.length - 2);
+};
+/** The numbers that stand there. */
+function edgeNumbers(s) {
+  const out = new Set();
+  const take = (x) => {
+    const v = parseInt(x, 10);
+    if (v > 0 && v < 5000) out.add(v);
+  };
+  for (const x of edgeLines(s)) {
+    if (/^[[(—–\-\s]*\d{1,4}[\])—–\-\s.]*$/.test(x)) take(x.replace(/\D/g, ''));
+    else {
+      const a = x.match(/^(\d{1,4})(?=\s|$)/);
+      const b = x.match(/(?:^|\s)(\d{1,4})$/);
+      if (a) take(a[1]);
+      if (b) take(b[1]);
+    }
+  }
+  return out;
+}
+/** Is a page's name printed on it? */
+export const showsName = (s, name) => edgeNumbers(s).has(+name) || edgeLines(s).some((x) => x.toLowerCase() === name.toLowerCase());
+
 /**
  * The page numbers printed in the book, from the numbers that stand at the pages' heads and feet: where they run on evenly
  * (the PDF's page 60 is 46, its 61 is 47 …), that is the numbering; plates bound in shift it, and a preface has none.
@@ -366,25 +392,7 @@ export class BookText {
  */
 export function printedNumbers(pages) {
   const N = pages.length;
-  const seen = pages.map((s) => {
-    const l = (s || '').split('\n').map((x) => x.trim()).filter(Boolean);
-    const out = new Set();
-    const take = (x) => {
-      const v = parseInt(x, 10);
-      if (v > 0 && v < 5000) out.add(v);
-    };
-    l.forEach((x, i) => {
-      if (i > 1 && i < l.length - 2) return; // (further in stand the numbers of chapters, lines and notes)
-      if (/^[[(—–\-\s]*\d{1,4}[\])—–\-\s.]*$/.test(x)) take(x.replace(/\D/g, ''));
-      else {
-        const a = x.match(/^(\d{1,4})(?=\s|$)/);
-        const b = x.match(/(?:^|\s)(\d{1,4})$/);
-        if (a) take(a[1]);
-        if (b) take(b[1]);
-      }
-    });
-    return out;
-  });
+  const seen = pages.map(edgeNumbers);
   const votes = new Map();
   seen.forEach((set, i) => {
     for (const v of set) votes.set(i + 1 - v, (votes.get(i + 1 - v) || 0) + 1);
@@ -439,7 +447,8 @@ export function printedNumbers(pages) {
   return runs.length === 1 && runs[0][1] === 0 ? [] : runs;
 }
 
-/** A book's names for its pages. meta.nums: { runs } from the print, { labels } from the PDF; meta.own: set by hand. */
+/** A book's names for its pages. meta.nums: { runs } from the print, { labels } from the PDF, { printed }: they stand on the
+ *  pages; meta.own: set by hand. */
 export class Numbers {
   constructor(meta) {
     this.meta = meta;

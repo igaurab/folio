@@ -161,6 +161,7 @@ body[data-mode='reading'] .cap,
 .pop,
 #panel,
 #flag-tip,
+#edge-tip,
 #toast,
 #empty button {
   background: var(--panel);
@@ -1509,6 +1510,23 @@ input[type='range']::-moz-range-thumb {
   z-index: 12;
   opacity: 0;
   transition: opacity 0.18s ease;
+}
+#edge-tip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 17px;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 12;
+}
+#edge-tip[hidden] {
+  display: none;
 }
 #flag-tip.on {
   opacity: 1;

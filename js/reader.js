@@ -21,6 +21,8 @@ import { DEG, _N, _P, _T, _U, _e, _m, _q, _v, _w } from './reader-common.js';
 import { ReaderFit } from './reader-fit.js';
 import { Pages } from './pages.js';
 import { Turning } from './turning.js';
+import { Riffle } from './riffle.js';
+import { Thumb } from './thumb.js';
 import { Gestures } from './gestures.js';
 import { View } from './reader-view.js';
 import { Words } from './words.js';
@@ -59,6 +61,7 @@ export class Reader {
     this.leafOf = new Map();
     this.flights = []; // leaves on their way over (turning.js)
     this.lifted = null; // the leaf whose edge the mouse has raised
+    this.riffle = null; // skimming (riffle.js)
     this.fan = null; // a jump: many leaves going over in one block (jump.js)
     this.sheets = []; // the leaves in the air as the light and the shadow see them, from the right-hand side to the left
     this.airSheets = [];
@@ -183,6 +186,7 @@ export class Reader {
 
     this.scanSamples = [];
     this.innerSamples = [];
+    this.numberSpots = new Map();
     this.applyPaper();
     this.placeholder = canvasTexture(standInPage(d.Wp / d.Hp, { tone: this.meta.pageTone }), { aniso: app.maxAniso });
     this.blankPaper = canvasTexture(standInPage(d.Wp / d.Hp, { lines: false, tone: this.meta.pageTone }), { aniso: 1 });
@@ -195,7 +199,11 @@ export class Reader {
 
     this.ink = new InkLayer(this.meta.id, d.Wp / d.Hp, (page) => this.onInkChanged(page), () => app.invalidate());
     this.ink.onLost = () => app.ui.toast('No room left: your last marks could not be saved', 6000);
-    this.ink.load().then(() => this.refreshAllLeafTextures());
+    this.ink.load().then(() => {
+      if (this.visit !== visit) return;
+      this.refreshAllLeafTextures();
+      this.syncNotes();
+    });
     this.placeLightFrame();
     this.measureView();
     this.computeTexHeight();
@@ -253,11 +261,7 @@ export class Reader {
     this.hover.target = this.hover.amount = 0;
     for (const fl of this.flights) if (fl.mode === 'drag') fl.goal = fl.t > 0.5 ? 1 : 0;
     this.finishFlights(true);
-    if (this.fan) {
-      this.fan.jump.stop();
-      this.s = this.fan.s1;
-      this.fan = null;
-    }
+    this.stopBlock(true);
     clearTimeout(this._saveT);
     this.saveSpread(); // (as long as it is known where you were)
     if (this.follow) this.followEnd();
@@ -390,6 +394,7 @@ export class Reader {
     } else {
       // reading
       this.readPose(P.c);
+      this.leanPose(P.c);
       const r = this.root;
       const k = 1 - Math.exp(-dt * 10);
       r.position.lerp(P.c.pos, k);
@@ -427,6 +432,15 @@ export class Reader {
     // ink drawn since the last frame: just the changed pixels, onto the GPU in place
     if (this.ink) this.ink.flush(this.uploadRect);
     return busy;
+  }
+
+
+  /** The book leans as the phone does (tilt.js): about what you look at, less when you're close, not while you write. */
+  leanPose(p) {
+    if (this.tool) return;
+    const { cameraBase, tilt } = this.app;
+    _v.set(cameraBase.x + this.panTarget.x, cameraBase.y + this.panTarget.y, this.readFit().pos.z);
+    tilt.lean(p, _v, this.zoomed ? 0.35 : 1);
   }
 
 
@@ -584,10 +598,21 @@ export class Reader {
   async reloadMarks() {
     await this.ink.load();
     this.refreshAllLeafTextures();
+    this.syncNotes();
     this.app.invalidate();
   }
 
-  /** The flags follow the book's bookmarks. */
+  /** The pages with marks are flagged too: once the pen is put down, so that the book keeps still under your hand. */
+  syncNotes() {
+    if (!this.active || !this.ink) return;
+    const noted = this.ink.pagesWithMarks();
+    this.meta.noted = noted;
+    if (this.tool) return;
+    const up = this.flags.filter((f) => f.kind === 'note').map((f) => f.page).sort((a, b) => a - b);
+    if (up.join() !== noted.join()) this.syncFlags();
+  }
+
+  /** The flags follow the book's bookmarks and marks. */
   syncFlags() {
     const flags = flagsOf(this.meta);
     const keep = new Set(flags.map((f) => f.key + f.tone));
@@ -674,7 +699,7 @@ export class Reader {
       }
       if (mesh.parent !== this.model.group) this.model.group.add(mesh);
       mesh.visible = true;
-      flagMatrix(mesh.matrix, _P, _T, _U, _N, ud.lift, f.front ? 1 : -1);
+      flagMatrix(mesh.matrix, _P, _T, _U, _N, ud.lift, f.front ? 1 : -1, f.size);
       mesh.matrixWorldNeedsUpdate = true;
     }
     return busy;
@@ -764,6 +789,7 @@ export class Reader {
     if (!this.meta) return;
     const r = this.app.paperFor(this.meta);
     this.paperRes = r;
+    this.app.sound.paper = r.phys;
     this.app.shared.paper.use(r.type); // the type's own fibres, formation and surface
     applyPaper(this.app.shared.paper.u, r, this.d.Wp, this.d.Hp);
     const { look } = this.meta;
@@ -788,7 +814,7 @@ export class Reader {
     const r = this.paperRes;
     const was = leaf.past;
     const end = this.ends.includes(leaf);
-    leaf.setPast(r && this.active && (k != null || end) ? years.take(k, this.past, r, this.soilFor(k), this.quick) : null, r ? r.cockleK : 0);
+    leaf.setPast(r && this.active && (k != null || end) ? years.take(k, this.past, r, this.soilFor(k), this.quick || !!this.riffle) : null, r ? r.cockleK : 0);
     years.release(was);
   }
 
@@ -830,7 +856,11 @@ export class Reader {
     const dir = Math.sign(s - this.s);
     if (Math.abs(s - this.s) === 1) this.turnOne(dir);
     else this.jump(s);
-    // where you look when it has come down
+    this.lookTo(s, side);
+  }
+
+  /** Where you look when what is on its way to spread s has come down. */
+  lookTo(s, side = 0) {
     side = this.sideOf(s, side);
     if (this.riding && side === this.side) return;
     this.riding = null;
@@ -843,6 +873,14 @@ export class Reader {
 
 
   onSpreadChanged() {
+    if (this.riffle) {
+      // (pages only fly past: nothing is kept or made ready for reading until it stops)
+      if (!this.solo) this.side = this.sideOf(this.s, this.side);
+      this.model.lightPages();
+      this.evictPages();
+      this.updateBar();
+      return;
+    }
     if (this.finger && !this.fan) {
       if (this.s === this.finger.s) {
         // back where you were (page by page)
@@ -901,6 +939,7 @@ export class Reader {
     this.hover.target = 0;
     this.dropPicked();
     this.readyWords();
+    this.syncNotes();
     this.app.canvas.style.cursor = this.tool ? 'crosshair' : 'default';
     this.updateBar();
   }
@@ -946,11 +985,7 @@ export class Reader {
     const { from, pages } = this.d;
     if (from === to) return;
     this.finishFlights(true);
-    if (this.fan) {
-      this.fan.jump.stop();
-      this.s = this.fan.s1;
-      this.fan = null;
-    }
+    this.stopBlock(true);
     this.lifted = null;
     this.dropPicked();
     const go = (s, side) => {
@@ -1027,6 +1062,12 @@ export class Reader {
   }
 
 
+  /** A key is let go of (or the window lost it): what it kept running stops. */
+  keyUp() {
+    if (this.riffle && this.riffle.by === 'key') this.stopRiffle();
+  }
+
+
   key(e) {
     if (!this.active) return false;
     const k = e.key;
@@ -1043,11 +1084,13 @@ export class Reader {
       case 'ArrowRight':
       case 'PageDown':
       case ' ':
-        this.next();
+        if (e.repeat && !this.zoomed) this.startRiffle(1, e.shiftKey, 'key');
+        else this.next();
         return true;
       case 'ArrowLeft':
       case 'PageUp':
-        this.prev();
+        if (e.repeat && !this.zoomed) this.startRiffle(-1, e.shiftKey, 'key');
+        else this.prev();
         return true;
       case 'Home':
         this.jumpTo(0);
@@ -1111,9 +1154,9 @@ export class Reader {
 }
 
 // The reader's parts, each in its own module, joined into one class: the fit (reader-fit.js), one page or both
-// (reader-view.js), the pages' images (pages.js) and small pictures (thumbs.js), turning leaves (turning.js), gestures
+// (reader-view.js), the pages' images (pages.js) and small pictures (thumbs.js), turning leaves (turning.js), skimming (riffle.js), gestures
 // (gestures.js) and the words (words.js).
-for (const part of [ReaderFit, View, Pages, Turning, Gestures, Words, Thumbs]) {
+for (const part of [ReaderFit, View, Pages, Turning, Riffle, Thumb, Gestures, Words, Thumbs]) {
   const props = Object.getOwnPropertyDescriptors(part.prototype);
   delete props.constructor;
   Object.defineProperties(Reader.prototype, props);

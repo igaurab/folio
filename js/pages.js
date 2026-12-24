@@ -11,6 +11,27 @@ import * as store from './store.js';
 const HEAVY = 330; // a page that takes longer than this (ms) is worth keeping
 const FINER = 1.6; // a page's image against its size on the screen
 const AHEAD = 4; // spreads got ready beyond the neighbours of the open one
+const FOOT = 0.957; // how far down a page its number stands (its middle)
+
+/** Is the paper bare there (a box round x, y, all 0 … 1 of the page)? → how light it is (0 … 255), or null. */
+function bare(canvas, x, y) {
+  const c = document.createElement('canvas');
+  c.width = 40;
+  c.height = 14;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  const w = 0.09 * canvas.width;
+  const h = 0.026 * canvas.height;
+  g.drawImage(canvas, x * canvas.width - w / 2, y * canvas.height - h / 2, w, h, 0, 0, c.width, c.height);
+  const { data } = g.getImageData(0, 0, c.width, c.height);
+  let lo = 255;
+  let hi = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const v = 0.3 * data[i] + 0.59 * data[i + 1] + 0.11 * data[i + 2];
+    lo = Math.min(lo, v);
+    hi = Math.max(hi, v);
+  }
+  return hi - lo < 28 ? (lo + hi) / 2 : null;
+}
 
 export class Pages {
   assignLeafTextures(leaf) {
@@ -74,6 +95,7 @@ export class Pages {
 
   onInkChanged(page) {
     this.refreshLeafTexturesFor(page);
+    this.syncNotes();
     this.app.invalidate();
   }
 
@@ -96,10 +118,37 @@ export class Pages {
   pageTexture(n) {
     const rec = this.pages.get(n);
     if (rec && rec.tex) return rec.tex;
-    this.requestPage(n, 3);
+    this.requestPage(n, 3, this.quickHeight);
     return this.placeholder;
   }
 
+
+  /** Page n's small picture (thumbs.js), if there is one, until a better one is there. */
+  async thumbFirst(n) {
+    const { visit } = this;
+    if (this.pages.has(n)) return;
+    const url = (await this.thumbsOf()).get(n);
+    if (!url || this.visit !== visit) return;
+    const img = new Image();
+    img.src = url;
+    try {
+      await img.decode();
+    } catch {
+      return;
+    }
+    const rec = this.pages.get(n);
+    if (this.visit !== visit || !this.riffle || (rec && rec.tex)) return;
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    c.getContext('2d').drawImage(img, 0, 0);
+    this.showPage(n, c, c.height);
+  }
+
+  /** Pages waiting to be drawn that aren't wanted any more, by the leaf they are on. */
+  dropQueued(gone) {
+    renderQueue.cancelWhere((j) => j.page && (j.ahead || gone(this.leafWith(j.page))));
+  }
 
   /** Have page n's image ready, at least this high; one kept from another time comes at once. */
   requestPage(n, priority = 2, height = this.texH) {
@@ -148,6 +197,7 @@ export class Pages {
       canvas.width = canvas.height = 1; // (zoomed in meanwhile: the finer one was done first, and stays)
       return;
     }
+    rec.number = this.printNumber(n, canvas); // (after its small picture was taken, and never in what is kept: it may change)
     const tex = canvasTexture(canvas, { aniso: this.app.maxAniso });
     tex.onUpdate = () => {
       // the pixels live on the GPU now — free the canvas memory (matters on iPad)
@@ -161,6 +211,45 @@ export class Pages {
     this.refreshLeafTexturesFor(n);
     this.evictPages();
     this.app.invalidate();
+  }
+
+  /** Put page n's number at its foot, in the middle or else the outer corner, if it has none (words.js numberFor). → it, or ''. */
+  printNumber(n, canvas) {
+    const name = this.numberFor(n);
+    if (!name) return '';
+    let spot = this.numberSpots.get(n);
+    if (spot === undefined) {
+      spot = null;
+      for (const x of [0.5, onRight(this.d.from, n) ? 0.91 : 0.09]) {
+        const light = bare(canvas, x, FOOT);
+        if (light == null) continue;
+        spot = { x, ink: light > 110 ? 'rgba(28,24,20,.86)' : 'rgba(255,250,240,.86)' };
+        break;
+      }
+      this.numberSpots.set(n, spot);
+    }
+    if (!spot) return name; // (no room: the page stays as it is)
+    const g = canvas.getContext('2d');
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.font = `${(0.0145 * canvas.height).toFixed(1)}px 'Folio Serif', serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = spot.ink;
+    g.fillText(name, spot.x * canvas.width, FOOT * canvas.height);
+    g.restore();
+    return name;
+  }
+
+  /** What the pages are called is known now, or has changed: those that show another number are drawn again. */
+  freshNumbers() {
+    if (!this.active || !this.doc) return;
+    for (const [n, rec] of this.pages) {
+      if (!rec.tex || rec.number === this.numberFor(n)) continue;
+      const { h } = rec;
+      rec.h = 0; // (the old one stays till the new one is there)
+      this.requestPage(n, 2, h);
+    }
   }
 
   /** Render a page through the queue; one that took long is kept for another time. */
@@ -274,6 +363,14 @@ export class Pages {
       const keep = new Set();
       for (const k of this.leafOf.keys()) for (const n of this.sidesOf(k)) keep.add(n);
       this.ink.evict(keep);
+    }
+    if (this.riffle) {
+      for (const [n, rec] of this.pages)
+        if (rec.tex && !this.leafOf.has(this.leafWith(n)) && !this.riffleNeeds(this.leafWith(n))) {
+          rec.tex.dispose();
+          this.pages.delete(n);
+        }
+      return;
     }
     // page images kept: this spread and two either side (each ≈ 18 MB on the GPU at an iPad's resolution)
     const two = this.texH < 2700; // (one of the larger ones: that many more bytes)

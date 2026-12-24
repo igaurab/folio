@@ -15,6 +15,16 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="preload" href="fonts/folio-serif.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="css/app.css">
+<script>
+  // A new version has been fetched and takes over (sw.js): start again with it, unless a book is open by now. It can be
+  // here before the app's own files have loaded, so it is listened for first of all. (No worker yet: the first visit.)
+  if (navigator.serviceWorker && navigator.serviceWorker.controller)
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      const app = window.folio;
+      if (app && app.reader && app.reader.isOpen) app.ui.toast('Folio has been updated: reload to use the new version', 8000);
+      else location.reload();
+    }, { once: true });
+</script>
 <script type="importmap">{ "imports": { "three": "./vendor/three/three.module.min.js" } }</script>
 </head>
 <!-- .s: only on the shelf; .r: only while a book is open. Icons and names: ui.js -->
@@ -116,6 +126,7 @@
 </aside>
 
 <button type="button" id="flag-tip" hidden></button>
+<div id="edge-tip" aria-hidden="true" hidden></div>
 <div id="toast" role="status" aria-live="polite"><span></span><i></i></div>
 <div id="drop" hidden><span data-i="plus"></span></div>
 <input type="file" id="file-input" accept="application/pdf,.pdf" multiple hidden>

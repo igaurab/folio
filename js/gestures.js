@@ -27,6 +27,7 @@ function penTilt(e) {
   return Math.atan(1 / Math.hypot(tx, ty));
 }
 
+const RESTED = 90; // ms: a finger that lay still this long before it left was no flick
 const NOTCH = 0.12; // a notch of the mouse wheel zooms by an eighth
 
 export class Gestures {
@@ -98,6 +99,7 @@ export class Gestures {
       // the hand came down first: forget it rather than read hand + pencil as a pinch
       for (const [id, q] of this.pointers) if (q.type === 'touch') this.pointers.delete(id);
       if (this.gesture && this.gesture.mode === 'turn') this.releaseDrag(true);
+      this.dropBlock({ cancel: true });
       this.gesture = null;
     }
     const p = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: ts, type: e.pointerType, lx: e.clientX, ly: e.clientY, lt: ts, vx: 0, vy: 0 };
@@ -106,6 +108,12 @@ export class Gestures {
     if (this.phase !== 'reading') return;
 
     clearTimeout(this.holdT);
+    if (this.riffle && this.pointers.size === 1) {
+      // skimming: a touch stops it here
+      this.stopRiffle();
+      this.gesture = { mode: 'none' };
+      return;
+    }
     if (this.pointers.size === 2) {
       // pinch: abandon whatever the first finger started
       if (this.gesture && this.gesture.mode === 'pick') this.offerPicked();
@@ -116,6 +124,7 @@ export class Gestures {
         this.drawing = null;
       }
       this.releaseDrag(true);
+      this.dropBlock({ cancel: true });
       const [a, b] = [...this.pointers.values()];
       this.app.clearPeek();
       if (!hand) this.holdView();
@@ -130,7 +139,10 @@ export class Gestures {
       };
       return;
     }
-    if (this.pointers.size > 2) return;
+    if (this.pointers.size > 2) {
+      if (!hand && !this.drawing) this.startMany();
+      return;
+    }
 
     // something is picked up: by one of its ends it's drawn further out or in; a touch anywhere else lets go of it
     let quiet = false;
@@ -183,6 +195,14 @@ export class Gestures {
     }
     const hit = this.hitPage(e.clientX, e.clientY);
     this.armHold(hit, p);
+    if (!hit) {
+      // in among the page edges: all that lies above comes along (thumb.js)
+      const g = this.takeBlock(e.clientX, e.clientY, e.pointerType, quiet);
+      if (g) {
+        this.gesture = g;
+        return;
+      }
+    }
     if (hit && hit.uvx > 0.78 && !zoomed && !this.fan) {
       // grabbed near the fore-edge: lift the leaf right away
       const dir = hit.front ? +1 : -1;
@@ -221,6 +241,10 @@ export class Gestures {
     p.lt = now;
     const g = this.gesture;
 
+    if (g && g.mode === 'many') {
+      this.moveMany(g);
+      return;
+    }
     if (g && g.mode === 'pinch' && this.pointers.size >= 2) {
       const [a, b] = [...this.pointers.values()];
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
@@ -272,6 +296,10 @@ export class Gestures {
       return;
     }
     if (!g) return;
+    if (g.mode === 'block') {
+      this.pullBlock(g, e.clientX, e.clientY);
+      return;
+    }
     if (g.mode === 'pick') {
       this.dragPicked(g, e.clientX, e.clientY);
       return;
@@ -347,7 +375,13 @@ export class Gestures {
     this.pointers.delete(e.pointerId);
     if (!p) return;
     clearTimeout(this.holdT);
+    if ((e.timeStamp || performance.now()) - p.lt > RESTED) p.vx = p.vy = 0;
     const g = this.gesture;
+    if (g && g.mode === 'many') {
+      this.letGo(p.vx);
+      this.gesture = this.pointers.size ? { mode: 'none' } : null;
+      return;
+    }
     if (g && g.mode === 'pick') {
       this.gesture = null;
       this.offerPicked();
@@ -395,6 +429,12 @@ export class Gestures {
       this.app.invalidate();
       return;
     }
+    if (g && g.mode === 'block') {
+      const quick = (e.timeStamp || performance.now()) - p.t0 < this.app.tapMs;
+      this.dropBlock({ tap: quick && !g.pulled && !g.quiet, cancel: e.type === 'pointercancel', vx: g.pulled ? p.vx : 0 });
+      this.gesture = null;
+      return;
+    }
     if (g && g.mode === 'turn') {
       const moved = Math.hypot(p.x - p.x0, p.y - p.y0);
       const fl = this.flights.find((f) => f.mode === 'drag');
@@ -434,6 +474,8 @@ export class Gestures {
       this.lastTap = { t: 0, x: 0, y: 0 };
       if (last.turned) this.layBack(last.turned);
       if (last.bars) this.app.ui.toggleChrome();
+      // (with the book tilting as the phone does, it says "this is level"; closer is a pinch then)
+      if (type === 'touch' && !this.zoomed && this.app.levelTilt()) return;
       this.toggleZoomAt(x, y);
       return;
     }
@@ -473,6 +515,15 @@ export class Gestures {
     if (this.pickFlag(x, y)) {
       h.target = 0;
       this.app.canvas.style.cursor = 'pointer';
+      this.tellEdge(null);
+      return;
+    }
+    // among the page edges: where the book would open
+    const at = !this.tool && !this.flights.length && this.canTurn() && !this.hitPage(x, y) ? this.edgeAt(x, y) : null;
+    this.tellEdge(at, x, y);
+    if (at) {
+      h.target = 0;
+      this.app.canvas.style.cursor = 'grab';
       return;
     }
     if (this.tool || this.flights.length || this.fan || this.zoomed) {
@@ -518,6 +569,8 @@ export class Gestures {
       this.app.invalidate();
       return;
     }
+    const px = e.deltaMode === 1 ? 40 : 1;
+    if (this.wheelRiffle((Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * px)) return;
     const now = performance.now();
     this.wheelAcc = (this.wheelAcc || 0) + (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY);
     clearTimeout(this.wheelReset);

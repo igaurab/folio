@@ -245,6 +245,9 @@ export class PanelUI {
          <section><h3>Paper</h3><div id="pe-lib"></div></section>
          <section><div class="line"><span>Wears as you read</span><button type="button" class="switch" id="st-wear" role="switch" aria-checked="${app.livingWear}" aria-label="Books wear as you read them"></button></div>
          <div class="line"><span>Strong shine-through</span><button type="button" class="switch" id="st-through" role="switch" aria-checked="${app.strongThrough}" aria-label="The other side’s print shows through more strongly"></button></div></section>
+         <section><div class="line"><span>Page sounds</span><button type="button" class="switch" id="st-sound" role="switch" aria-checked="${app.sound.on}" aria-label="Pages rustle as they turn"></button></div></section>
+         <section${app.isTouch || app.tilt.hinge ? '' : ' hidden'}><div class="line"><span>${app.tilt.hinge ? 'Tilt with the lid' : 'Tilt with the phone'}</span><button type="button" class="switch" id="st-tilt" role="switch" aria-checked="${app.tilt.on}" aria-label="The open book tilts as you ${app.tilt.hinge ? 'move the lid' : 'tilt the phone'}"></button></div>
+         <div class="line" id="st-level-row"${app.tilt.on ? '' : ' hidden'}><span class="quiet">${app.tilt.hinge ? 'Open it as you read' : 'Hold it as you read'}</span><button type="button" class="btn" id="st-level">Set level</button></div></section>
          <section><h3>New books</h3><div class="kinds" id="st-bind" role="radiogroup" aria-label="Binding for new books">${this.kinds(defaultBinding(), '#6b2238')}</div></section>
          <section><div class="line"><span>Storage</span><span class="quiet" id="st-storage"></span></div><div class="meter"><i id="st-bar"></i></div><div class="line" style="margin-top:6px"><span>Backup</span><span style="display:flex"><button type="button" class="ib" id="st-save" aria-label="Save everything in one file" title="Save everything in one file"${app.metas.length ? '' : ' disabled'}>${ICON.keep}</button><button type="button" class="ib" id="st-back" aria-label="Bring a backup back" title="Bring a backup back">${ICON.bring}</button></span></div><p class="quiet" id="st-keep" hidden>Add Folio to the Home Screen to keep your books safe.</p></section>
        </div>
@@ -262,6 +265,21 @@ export class PanelUI {
       app.setStrongThrough(!app.strongThrough);
       through.setAttribute('aria-checked', String(app.strongThrough));
     });
+    const sound = body.querySelector('#st-sound');
+    sound.addEventListener('click', () => {
+      app.sound.set(!app.sound.on);
+      sound.setAttribute('aria-checked', String(app.sound.on));
+      app.sound.turn(1);
+    });
+    const tilt = body.querySelector('#st-tilt');
+    tilt.addEventListener('click', async () => {
+      tilt.disabled = true; // (it may have to ask)
+      const on = await app.setTilt(!app.tilt.on);
+      tilt.disabled = false;
+      tilt.setAttribute('aria-checked', String(on));
+      body.querySelector('#st-level-row').hidden = !on;
+    });
+    body.querySelector('#st-level').addEventListener('click', () => app.levelTilt());
     body.querySelector('#st-save').addEventListener('click', () => app.backUp());
     body.querySelector('#st-back').addEventListener('click', () => $('backup-input').click());
     const bind = body.querySelector('#st-bind');
@@ -353,7 +371,7 @@ export class PanelUI {
     const outline = reading ? [] : (meta.outline || []).slice(0, 400);
     let here = -1;
     outline.forEach((o, i) => o.page && o.page <= page + 1 && (here = i));
-    const flags = reading ? [] : flagsOf(meta);
+    const flags = reading ? [] : flagsOf(meta).filter((f) => f.kind === 'bookmark'); // (the marked pages have a list of their own)
     const nums = new Numbers(meta);
     const { look } = meta;
     const cloths = CLOTHS.includes(look.cloth) ? CLOTHS : [look.cloth, ...CLOTHS];
@@ -549,8 +567,10 @@ const draw = (d) => `<svg viewBox="0 0 74 52" fill="none" stroke="currentColor" 
 const tip = (x, y) => `<circle cx="${x}" cy="${y}" r="5" fill="currentColor" stroke="none"/>`;
 const HOW = `<section><div class="how">
   ${draw(`${tip(61, 29)}<path d="M53 29H33M38 24l-5 5 5 5"/>`)}<span>Swipe, tap a side, or take the page by a corner</span>
+  ${draw(`<path d="M18 40h38M18 35h38M18 30h38M18 25h22"/>${tip(56, 30)}<path d="M52 21c-3-8-12-11-20-8M36 8l-5 5 6 4"/>`)}<span>Take the page edges at any depth and pull: the book opens there. A tap does it too</span>
   ${draw(`${tip(37, 27)}<circle cx="37" cy="27" r="9.5"/>`)}<span>Tap the middle to show or hide the buttons</span>
   ${draw(`${tip(28, 34)}${tip(46, 20)}<path d="M23 38l-5 4M51 16l5-4"/>`)}<span>Pinch, or tap the text twice</span>
+  ${draw(`${tip(30, 32)}${tip(42, 26)}${tip(54, 32)}<path d="M26 14H10M15 9l-5 5 5 5"/>`)}<span>Three fingers skim through the pages, four really fast; a touch stops them. Or hold an arrow button; on a touchpad, swipe briskly with two, and again to go faster</span>
   ${draw(`<path d="M16 24h12M54 24h12"/><path d="M30 16h22v16H30z" fill="currentColor" fill-opacity=".3" stroke="none"/><path d="M34 24h14"/>${tip(43, 31)}`)}<span>Hold a word to copy, mark or look it up; draw on for more</span>
   ${draw(`<path d="M37 14C42 5 50 2 58 4c-7 7-12 17-21 42"/>${tip(54, 12)}`)}<span>Touch a page in the air and it stops</span>
   ${draw('<path d="M50 12V3h6v8" fill="var(--flag)" stroke="none"/><path d="M50 12V3h6v8" stroke="var(--flag)"/>')}<span>Tap a flag, then once more to go there</span>
@@ -558,7 +578,7 @@ const HOW = `<section><div class="how">
   ${draw(`<path d="M30 16h9v26h-9z" fill="var(--panel)"/>${tip(34.5, 29)}<path d="M21 29h-7M17 25l-4 4 4 4M48 29h8M53 25l4 4-4 4"/>`)}<span>Hold a book to move it along the shelf</span>
 </div></section>
 <section class="keys">${[
-  ['← →', 'Page, or book'],
+  ['← →', 'Page, or book; hold to skim, with ⇧ really fast'],
   ['Enter', 'Open'],
   ['Esc', 'Close'],
   ['H P G E', 'Highlighter, pen, pencil, eraser'],

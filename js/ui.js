@@ -14,6 +14,7 @@ import { BookUI } from './ui-book.js';
 
 // what opens from a button, and that button
 const POPS = { 'add-menu': 'add-btn', 'arrange-pop': 'sort-btn', 'light-pop': 'light-btn', goto: 'rb-pages', 'ink-pop': null };
+const HOLD = 350; // ms: an arrow held this long skims
 
 export class UI {
   constructor(app) {
@@ -32,12 +33,35 @@ export class UI {
     this.initBook();
   }
 
+  /** A tap turns a page; held down, it skims until you let go. */
+  turnButton(id, dir) {
+    const b = $(id);
+    const r = () => this.app.reader;
+    let timer = 0;
+    let held = false;
+    const end = () => {
+      clearTimeout(timer);
+      if (held) r().stopRiffle();
+      for (const type of ['pointerup', 'pointercancel']) window.removeEventListener(type, end);
+    };
+    b.addEventListener('pointerdown', () => {
+      held = false;
+      timer = setTimeout(() => (held = r().startRiffle(dir)), HOLD);
+      for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, end);
+    });
+    b.addEventListener('contextmenu', (e) => e.preventDefault());
+    b.addEventListener('click', () => {
+      if (!held) r().step(dir);
+      held = false;
+    });
+  }
+
   bind() {
     const r = () => this.app.reader;
     const on = (id, fn) => $(id).addEventListener('click', fn);
     on('rb-close', () => r().close());
-    on('rb-prev', () => r().prev());
-    on('rb-next', () => r().next());
+    this.turnButton('rb-prev', -1);
+    this.turnButton('rb-next', 1);
     on('rb-bookmark', () => r().toggleBookmark());
     on('rb-back', () => r().returnToFinger());
     on('rb-undo', () => r().undo());
@@ -308,6 +332,17 @@ export class UI {
   hideFlagTip() {
     $('flag-tip').hidden = true;
     this.flagTipGo = null;
+  }
+
+  /** Beside the pointer (over a finger): the pages the book would open at; null: nothing. */
+  showEdgeTip(text, x = 0, y = 0, finger = false) {
+    const t = $('edge-tip');
+    t.hidden = !text;
+    if (!text) return;
+    t.textContent = text;
+    const w = t.offsetWidth;
+    const left = finger ? x - w / 2 : x + 18 + w < window.innerWidth - 8 ? x + 18 : x - 18 - w;
+    t.style.transform = `translate(${Math.round(clamp(left, 8, window.innerWidth - w - 8))}px, ${Math.round(clamp(y - (finger ? 84 : 17), 8, window.innerHeight - 44))}px)`;
   }
 
   /** Beside the flag: to its right, or its left near the screen's edge. */

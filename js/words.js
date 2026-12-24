@@ -7,14 +7,14 @@ import { clamp } from './anim.js';
 import { NARC, STATIONS } from './block.js';
 import { TOOL_KIND, inkSettings, makeStroke } from './ink.js';
 import { firstInside } from './leaves.js';
-import { pdfNames, plain, printedNumbers, BookText, Numbers, boxes, letterAt, wordAt } from './text.js';
+import { pdfNames, plain, printedNumbers, showsName, BookText, Numbers, boxes, letterAt, wordAt } from './text.js';
 import * as store from './store.js';
 
 const HOLD = 420; // ms: held this long on a word, a finger picks it up
 const STILL = 9; // px it may wander meanwhile
 const GRIP = 34; // px round an end of what is picked up, where it can be taken hold of
 const NIB = 0.951; // how high a chisel tip stands, held as it is (ink.js: NIB_ANGLE)
-const NUMS = 1; // the way page numbers are read (text.printedNumbers): a book done by another is done again
+const NUMS = 2; // the way page numbers are read (text.printedNumbers): a book done by another is done again
 
 const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
@@ -88,7 +88,10 @@ export class Words {
   /** More of it has been read. */
   textRead() {
     if (this.search) this.lookFor(this.search.q, true);
-    if (this.text.ready && !(this.meta.nums && this.meta.nums.v === NUMS)) this.readNumbers();
+    if (this.text.ready) {
+      if (this.meta.nums && this.meta.nums.v === NUMS) this.freshNumbers();
+      else this.readNumbers();
+    }
     this.app.ui.onText();
   }
 
@@ -97,16 +100,29 @@ export class Words {
     const { visit, meta, text } = this;
     const labels = await pdfNames(this.doc);
     if (this.visit !== visit) return;
-    const runs = labels ? null : printedNumbers(text.pages);
-    meta.nums = { v: NUMS, ...(labels ? { labels } : runs && runs.length ? { runs } : {}) };
+    const runs = printedNumbers(text.pages);
+    meta.nums = { v: NUMS, ...(runs ? { printed: true } : {}), ...(labels ? { labels } : runs && runs.length ? { runs } : {}) };
     store.putBook(meta).catch(() => {});
     this.syncFlags();
     this.updateBar();
+    this.freshNumbers();
   }
 
   /** What the page is called: the number printed on it, where that is known. */
   pageName(n) {
     return this.nums ? this.nums.name(n) : String(n);
+  }
+
+  /**
+   * The number to put on page n's paper: its name, where the book has none printed ('' else). Not on a page without any
+   * words: that is blank, or a picture that may well show its number.
+   */
+  numberFor(n) {
+    const { text, meta } = this;
+    if (!text || !text.ready || !meta.nums || meta.nums.v !== NUMS || meta.nums.printed) return '';
+    const s = text.pages[n - 1];
+    const name = this.pageName(n);
+    return !s || !s.trim() || name.startsWith('(') || showsName(s, name) ? '' : name;
   }
 
   /** `v` is printed on page n (null: forget what was said about it): the pages after it count on from there. */
@@ -115,6 +131,7 @@ export class Words {
     store.putBook(this.meta).catch(() => {});
     this.syncFlags();
     this.updateBar();
+    this.freshNumbers();
   }
 
   closeText() {

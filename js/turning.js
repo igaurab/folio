@@ -136,6 +136,12 @@ export class Turning {
       right = f.dir > 0 ? f.s1 : f.s0;
       left = f.dir > 0 ? f.s0 - 1 : f.s1 - 1;
     }
+    const last = this.flights[this.flights.length - 1];
+    if (last && last.riffle) {
+      // (skimming, those between two leaves in the air have gone over with them)
+      if (last.dir > 0) right = last.k + 1;
+      else left = last.k - 1;
+    }
     while (up.has(right)) right++;
     while (up.has(left)) left--;
     if (right < N) {
@@ -230,7 +236,7 @@ export class Turning {
 
   turnOne(dir) {
     if (!this.canTurn()) return false;
-    if (this.flights.some((f) => f.dir !== dir || !this.flightCompletes(f))) return false;
+    if (this.riffle || this.flights.some((f) => f.dir !== dir || !this.flightCompletes(f))) return false;
     const n = this.flights.length;
     const k = dir > 0 ? this.s + n : this.s - 1 - n;
     const end = k < 0 || k >= this.d.leaves;
@@ -244,6 +250,7 @@ export class Turning {
     // a light leaf floats down a little longer, a heavy one falls sooner
     this.flights.push(this.flight(k, dir, 'auto', { age, dur: TURN * clamp(1 + 0.12 * (this.phys.airy - 1), 0.88, 1.2), curl: uncurled(-0.3, 0.6) }));
     this.turning(this.flights[n]);
+    this.app.sound.turn(dir, this.flights[n].dur + Math.max(0, -age));
     this.app.ui.restChrome(); // reading on: the bars step aside
     this.app.lighting.gust(dir, 0.8);
     this.prefetchSpread(dir > 0 ? k + 1 : k, 1);
@@ -283,8 +290,23 @@ export class Turning {
         const k = dir > 0 ? s0 + i : s0 - 1 - i;
         this.flights.push(this.flight(k, dir, count > 1 ? 'fan' : 'auto', { age: -i * gap, dur: count > 1 ? 0.52 : TURN, curl: uncurled(count > 1 ? -0.25 : -0.3, 0.6) }));
       }
+      this.app.sound.turn(dir, 0.7);
       this.app.invalidate();
       return;
+    }
+    this.block(s1);
+    this.app.sound.sweep(dir, this.fan.T / this.d.tp, this.fan.total);
+  }
+
+  /** The leaves from here to spread s1 go over as a block: by themselves, or as `hand` moves them (thumb.js). */
+  block(s1, hand = null) {
+    const s0 = this.s;
+    const count = Math.abs(s1 - s0);
+    const dir = Math.sign(s1 - s0);
+    if (hand) {
+      this.dropPicked();
+      this.lifted = null;
+      this.prefetchSpread(s1, 0);
     }
     const { tp, leaves } = this.d;
     const shapeAt = (s) => {
@@ -310,6 +332,7 @@ export class Turning {
       kMax: Math.max(s0, s1) - 1,
       time: 0,
       total: jumpTime(count),
+      hand,
       jump: this.jumpBlock,
       lit: { d: this.d, side: [0, 1].map(() => ({ X: new Float32Array((NLAY + 1) * (NARC + 1)), Z: new Float32Array((NLAY + 1) * (NARC + 1)), A: new Float32Array((NLAY + 1) * (NARC + 1)) })) },
     };
@@ -317,22 +340,32 @@ export class Turning {
     this.app.invalidate();
   }
 
-  /** The block, dt further on its way. */
+  /** The block, dt further on its way. Returns false while it is held still. */
   moveBlock(dt) {
     const f = this.fan;
     f.time += dt;
-    const tau = clamp(f.time / f.total, 0, 1);
+    const tau = f.hand ? this.handTau(f, dt) : clamp(f.time / f.total, 0, 1);
+    const down = f.hand ? f.hand.down : tau >= 1;
+    if (tau === f.tau && !down) return false;
+    f.tau = tau;
     const J = f.jump;
     J.pose(tau);
     this.model.cross(J.a, J.b, f.dir, f.T, J.e);
     J.sides(this.model.rig, this.model.glow, (f.T / this.d.tp) * this.d.leaves);
     this.lightBlock(f, J);
-    if (tau < 1) return;
+    if (!down) return true;
     J.stop();
     this.fan = null;
+    this.lightStale = true;
+    this.app.sound.thud(tau < 0.5 ? f.dir : -f.dir, f.T / this.d.tp);
+    if (tau < 0.5) {
+      this.prefetchSpread(this.s, 1); // (it fell back)
+      return true;
+    }
     this.s = f.s1;
     this.app.lighting.pagesRead += 2 * f.count;
     this.onSpreadChanged();
+    return true;
   }
 
   /**
@@ -355,10 +388,7 @@ export class Turning {
 
   /** Everything in the air, dt further on. Returns true while something moves. */
   updateFlights(dt) {
-    if (this.fan) {
-      this.moveBlock(dt);
-      return true;
-    }
+    if (this.fan) return this.moveBlock(dt);
     const g = this.gesture;
     if (g && g.mode === 'catch') {
       const held = this.app.clock - g.clock0;
@@ -368,7 +398,8 @@ export class Turning {
       }
       if (held >= CATCH.hold) this.grabCaught(g);
     }
-    if (!this.flights.length) return false;
+    this.riffleStep(dt);
+    if (!this.flights.length) return !!this.riffle;
     const { flex, phys } = this;
     for (const fl of this.flights) {
       // a caught leaf's brake: its own time slows
@@ -378,7 +409,10 @@ export class Turning {
       let held = null; // the edge's held shape (null: free)
       if (fl.mode === 'fan') {
         fl.age += d;
-        const tau = clamp(fl.age / fl.dur, 0, 1);
+        let tau = clamp(fl.age / fl.dur, 0, 1);
+        if (fl.before && !this.flights.includes(fl.before)) fl.before = null;
+        if (fl.before) tau = Math.min(tau, Math.max(0, (fl.before.tau ?? fl.before.age / fl.before.dur) - 0.06)); // (never through the one before it)
+        fl.tau = tau;
         const e = easeInOutSine(tau);
         fl.t = fl.dir > 0 ? e : 1 - e;
         fl.bend = fl.dir * 0.5 * Math.pow(flex, 0.8) * Math.sin(2 * Math.PI * tau) * (1 - tau * 0.3);
@@ -438,8 +472,20 @@ export class Turning {
       fl.was = now;
       return fl.mode === 'drag' && was && now.every((v, i) => Math.abs(v - was[i]) < 1e-5);
     });
+    for (const fl of this.flights) this.hearLanding(fl);
     this.finishFlights(false);
     return !still;
+  }
+
+  /** A leaf that was well up is heard as it comes down (its edge may quiver a moment longer). */
+  hearLanding(fl) {
+    if (fl.mode === 'drag' || fl.riffle) return;
+    const off = Math.abs(fl.t - fl.goal);
+    if (off > 0.15) fl.up = true;
+    else if (fl.up && off < 0.02) {
+      fl.up = false;
+      this.app.sound.land(fl.goal ? -1 : 1);
+    }
   }
 
   /**
@@ -498,12 +544,14 @@ export class Turning {
       for (const fl of this.flights) {
         if (!(fl.done || force)) continue;
         const back = fl.goal !== (fl.dir > 0 ? 1 : 0);
-        const next = fl.dir > 0 ? fl.k === this.s : fl.k === this.s - 1;
+        const next = fl.riffle ? fl === this.flights[0] : fl.dir > 0 ? fl.k === this.s : fl.k === this.s - 1;
         if (!back && !next && !force) continue;
         if (!back) {
           this.s = fl.dir > 0 ? Math.max(this.s, fl.k + 1) : Math.min(this.s, fl.k);
-          this.app.lighting.pagesRead += 2; // a page turned by hand (for the candle's report)
-          this.noteTurn(fl.k);
+          if (!fl.riffle) {
+            this.app.lighting.pagesRead += 2; // a page turned by hand (for the candle's report)
+            this.noteTurn(fl.k);
+          }
           changed = true;
         }
         this.flights.splice(this.flights.indexOf(fl), 1);
@@ -511,7 +559,8 @@ export class Turning {
         break;
       }
     }
-    if (changed) this.onSpreadChanged();
+    if (force && this.riffle) this.endRiffle();
+    else if (changed) this.onSpreadChanged();
   }
 
   // =============================================================== a leaf in your hand
@@ -580,6 +629,7 @@ export class Turning {
     fl.goal = complete === fl.dir > 0 ? 1 : 0;
     if (complete) this.turning(fl);
     if (complete) this.app.lighting.gust(fl.dir, 0.55 + Math.min(0.6, Math.abs(flick) / 2500));
+    if (complete) this.app.sound.turn(fl.dir, 0.55, 0.8);
     // carry some of the hand's speed into the fall
     fl.tv.v += clamp(-vx / 2500, -1.5, 1.5);
     this.app.invalidate();

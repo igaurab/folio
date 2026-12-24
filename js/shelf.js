@@ -348,7 +348,7 @@ export class Shelf {
   }
 
   // ------------------------------------------------------------------ flags
-  /** A book's flags (the spreads you bookmarked, sticking out of the top). Rebuilt only when they change. */
+  /** A book's flags (what you bookmarked or marked, sticking out of the top). Rebuilt only when they change. */
   syncMarkers(e) {
     if (!e.model) return; // (its flags come with it, when it's built)
     const flags = flagsOf(e.meta);
@@ -391,7 +391,7 @@ export class Shelf {
     const mw = new THREE.Matrix4();
     // only what shows above the boards: a tap on the cover is a tap on the book
     const above = (e.d.Hc - e.d.Hp) / 2 + 0.05;
-    return e.marks.items.map((it) => ({ flag: it.flag, box: flagScreenBox(mw.multiplyMatrices(e.model.group.matrixWorld, it.matrix), app.camera, app.width, app.height, above) }));
+    return e.marks.items.map((it) => ({ flag: it.flag, box: flagScreenBox(mw.multiplyMatrices(e.model.group.matrixWorld, it.matrix), app.camera, app.width, app.height, above / it.flag.size) }));
   }
 
   /** A flag of the face-out book under a tap: { entry, flag } or null. */
